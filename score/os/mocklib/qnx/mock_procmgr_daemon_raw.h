@@ -16,27 +16,33 @@
 #include <gmock/gmock.h>
 #include <sys/procmgr.h>
 
+#include <cstdint>
+
 namespace score
 {
 namespace os
 {
 
-/// Mock for the raw QNX ::procmgr_daemon C API.
+/// Mock for raw QNX process manager C APIs.
 ///
-/// Use SetProcMgrDaemonRawMock() to install an instance before calling any code
-/// that reaches ProcMgrImpl::procmgr_daemon, and to clear it afterwards.
-/// The link-time seam in mock_procmgr_daemon_raw.cpp replaces the real
-/// ::procmgr_daemon symbol with a forwarder to the installed mock object,
-/// so ProcMgrImpl is exercised end-to-end while the QNX syscall is controlled.
+/// Use SetProcMgrDaemonRawMock() to install an instance before calling mocked process manager APIs, and to clear it
+/// afterwards.
+/// The link-time seam in mock_procmgr_daemon_raw.cpp replaces the real process manager symbols with forwarders to
+/// the installed mock object so ProcMgrImpl is exercised end-to-end while the QNX syscall is controlled.
 class MockProcMgrDaemonRaw
 {
   public:
     MOCK_METHOD(int, procmgr_daemon, (int status, unsigned flags), (noexcept));
     MOCK_METHOD(int, procmgr_event_notify_add, (unsigned flags, const struct sigevent* event), (noexcept));
     MOCK_METHOD(int, procmgr_event_notify_delete, (int id), (noexcept));
+    MOCK_METHOD(int,
+                procmgr_value_notify_add,
+                (unsigned type, int sub_id, std::uint64_t value, const struct sigevent* event),
+                (noexcept));
+    MOCK_METHOD(std::uint64_t, procmgr_value_current, (int id), (noexcept));
 };
 
-/// Install (or clear with nullptr) the mock that ::procmgr_daemon forwards to.
+/// Install (or clear with nullptr) the mock that the process manager C functions forward to.
 void SetProcMgrDaemonRawMock(MockProcMgrDaemonRaw* mock) noexcept;
 
 }  // namespace os

@@ -10,12 +10,15 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
+#include "score/os/errno.h"
 #include "score/os/mocklib/qnx/mock_procmgr.h"
 #include "score/os/mocklib/qnx/mock_procmgr_daemon_raw.h"
 #include "score/os/qnx/procmgr_impl.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include <limits>
 
 namespace
 {
@@ -46,20 +49,24 @@ class ProcMgrImplTest : public Test
     score::os::MockProcMgr procmgrmock;
 };
 
-// Real-impl test – uses the link-time seam to mock only the raw ::procmgr_daemon
-// QNX syscall, so ProcMgrImpl::procmgr_daemon is exercised end-to-end.
+// Real-impl test – uses the link-time seam to mock raw process manager
+// QNX syscalls, so ProcMgrImpl is exercised end-to-end.
 struct ProcMgrRealImplDaemonTest : public Test
 {
     void SetUp() override
     {
+        initial_errno_ = score::os::geterrno();
+        score::os::seterrno(0);
         score::os::SetProcMgrDaemonRawMock(&daemon_raw_mock_);
     };
     void TearDown() override
     {
         score::os::SetProcMgrDaemonRawMock(nullptr);
+        score::os::seterrno(initial_errno_);
     };
 
     StrictMock<score::os::MockProcMgrDaemonRaw> daemon_raw_mock_;
+    std::int32_t initial_errno_{};
 };
 
 TEST_F(ProcMgrImplTest, procmgr_ability)
@@ -193,39 +200,44 @@ TEST_F(ProcMgrRealImplDaemonTest, procmgr_daemon_failure)
 {
     RecordProperty("PartiallyVerifies", "comp_req__osal__asil_b_error_reporting");
     RecordProperty("Description",
-                   "Check that ProcMgrImpl::procmgr_daemon returns a failure result with kUnexpected when the "
-                   "underlying syscall returns -1.");
+                   "Check that ProcMgrImpl::procmgr_daemon returns the error reported by the underlying syscall.");
     RecordProperty("TestType", "interface-test");
     RecordProperty("DerivationTechnique", "equivalence-classes");
 
-    EXPECT_CALL(daemon_raw_mock_, procmgr_daemon(kCurrentPid, 0U)).WillOnce(Return(-1));
+    EXPECT_CALL(daemon_raw_mock_, procmgr_daemon(kCurrentPid, 0U))
+        .WillOnce(::testing::DoAll(::testing::InvokeWithoutArgs([]() {
+                                       score::os::seterrno(EINVAL);
+                                   }),
+                                   Return(-1)));
 
     auto result = score::os::ProcMgr::instance().procmgr_daemon(kCurrentPid, 0U);
-    EXPECT_FALSE(result.has_value());
-    // ProcMgrImpl passes the return value (-1) to createFromErrno rather than errno,
-    // so the error code maps to kUnexpected.
-    EXPECT_EQ(result.error(), score::os::Error::Code::kUnexpected);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), score::os::Error::Code::kInvalidArgument);
+    EXPECT_EQ(result.error().GetOsDependentErrorCode(), EINVAL);
 }
 
 TEST_F(ProcMgrRealImplDaemonTest, procmgr_event_notify_add_failure)
 {
     RecordProperty("PartiallyVerifies", "comp_req__osal__asil_b_error_reporting");
     RecordProperty("Description",
-                   "Check that ProcMgrImpl::procmgr_event_notify_add returns a failure result with kUnexpected when "
-                   "the underlying syscall returns -1.");
+                   "Check that ProcMgrImpl::procmgr_event_notify_add returns the error reported by the underlying "
+                   "syscall.");
     RecordProperty("TestType", "interface-test");
     RecordProperty("DerivationTechnique", "equivalence-classes");
 
     sigevent event{};
     event.sigev_notify = SIGEV_PULSE;
 
-    EXPECT_CALL(daemon_raw_mock_, procmgr_event_notify_add(0xFFFFFFFF, ::testing::_)).WillOnce(Return(-1));
+    EXPECT_CALL(daemon_raw_mock_, procmgr_event_notify_add(0xFFFFFFFF, ::testing::_))
+        .WillOnce(::testing::DoAll(::testing::InvokeWithoutArgs([]() {
+                                       score::os::seterrno(EINVAL);
+                                   }),
+                                   Return(-1)));
 
     auto result = score::os::ProcMgr::instance().procmgr_event_notify_add(0xFFFFFFFF, &event);
-    EXPECT_FALSE(result.has_value());
-    // ProcMgrImpl passes the return value (-1) to createFromErrno rather than errno,
-    // so the error code maps to kUnexpected.
-    EXPECT_EQ(result.error(), score::os::Error::Code::kUnexpected);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), score::os::Error::Code::kInvalidArgument);
+    EXPECT_EQ(result.error().GetOsDependentErrorCode(), EINVAL);
 }
 
 TEST_F(ProcMgrRealImplDaemonTest, procmgr_event_notify_add_success)
@@ -282,8 +294,8 @@ TEST_F(ProcMgrRealImplDaemonTest, procmgr_event_notify_delete_failure)
     RecordProperty("PartiallyVerifies",
                    "comp_req__osal__asil_b_operation_delegation, comp_req__osal__asil_b_error_reporting");
     RecordProperty("Description",
-                   "Check that ProcMgrImpl::procmgr_event_notify_delete succeeds on the first deletion and returns a "
-                   "failure result when deleting an already deleted handle.");
+                   "Check that ProcMgrImpl::procmgr_event_notify_delete succeeds on the first deletion and returns "
+                   "the reported error when deleting an already deleted handle.");
     RecordProperty("TestType", "interface-test");
     RecordProperty("DerivationTechnique", "equivalence-classes");
 
@@ -292,7 +304,12 @@ TEST_F(ProcMgrRealImplDaemonTest, procmgr_event_notify_delete_failure)
 
     EXPECT_CALL(daemon_raw_mock_, procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH, ::testing::_))
         .WillOnce(Return(kValidHandle));
-    EXPECT_CALL(daemon_raw_mock_, procmgr_event_notify_delete(kValidHandle)).WillOnce(Return(0)).WillOnce(Return(-1));
+    EXPECT_CALL(daemon_raw_mock_, procmgr_event_notify_delete(kValidHandle))
+        .WillOnce(Return(0))
+        .WillOnce(::testing::DoAll(::testing::InvokeWithoutArgs([]() {
+                                       score::os::seterrno(ESRCH);
+                                   }),
+                                   Return(-1)));
 
     auto add_result = score::os::ProcMgr::instance().procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH, &event);
     ASSERT_TRUE(add_result.has_value());
@@ -303,7 +320,9 @@ TEST_F(ProcMgrRealImplDaemonTest, procmgr_event_notify_delete_failure)
 
     // Second delete of same handle should fail (already deleted)
     auto second_delete = score::os::ProcMgr::instance().procmgr_event_notify_delete(add_result.value());
-    EXPECT_FALSE(second_delete.has_value());
+    ASSERT_FALSE(second_delete.has_value());
+    EXPECT_EQ(second_delete.error(), score::os::Error::Code::kNoSuchProcess);
+    EXPECT_EQ(second_delete.error().GetOsDependentErrorCode(), ESRCH);
 }
 
 TEST_F(ProcMgrImplTest, procmgr_event_notify_add_failure)
@@ -320,7 +339,7 @@ TEST_F(ProcMgrImplTest, procmgr_event_notify_add_failure)
     EXPECT_FALSE(result.has_value());
 }
 
-TEST_F(ProcMgrImplTest, procmgr_value_notify_add_success)
+TEST_F(ProcMgrRealImplDaemonTest, procmgr_value_notify_add_success)
 {
     RecordProperty("PartiallyVerifies", "comp_req__osal__asil_b_operation_delegation");
     RecordProperty("Description",
@@ -332,11 +351,18 @@ TEST_F(ProcMgrImplTest, procmgr_value_notify_add_success)
     sigevent event{};
     event.sigev_notify = SIGEV_PULSE;
 
-    auto result = procmgr.procmgr_value_notify_add(PROCMGR_VALUE_FREE_MEM, 0, 0, &event);
+    EXPECT_CALL(daemon_raw_mock_, procmgr_value_notify_add(PROCMGR_VALUE_FREE_MEM, 0, 0U, ::testing::_))
+        .WillOnce(Return(kValidHandle));
+
+    auto result = score::os::ProcMgr::instance().procmgr_value_notify_add(PROCMGR_VALUE_FREE_MEM, 0, 0U, &event);
     EXPECT_TRUE(result.has_value());
+    if (result.has_value())
+    {
+        EXPECT_EQ(result.value(), kValidHandle);
+    }
 }
 
-TEST_F(ProcMgrImplTest, procmgr_value_notify_add_failure)
+TEST_F(ProcMgrRealImplDaemonTest, procmgr_value_notify_add_failure)
 {
     RecordProperty("PartiallyVerifies", "comp_req__osal__asil_b_error_reporting");
     RecordProperty("Description",
@@ -348,9 +374,16 @@ TEST_F(ProcMgrImplTest, procmgr_value_notify_add_failure)
     sigevent event{};
     event.sigev_notify = SIGEV_PULSE;
 
-    // Use invalid type value to trigger error
-    auto result = procmgr.procmgr_value_notify_add(0xFFFFFFFF, 0, 0, &event);
-    EXPECT_FALSE(result.has_value());
+    EXPECT_CALL(daemon_raw_mock_, procmgr_value_notify_add(0xFFFFFFFF, 0, 0U, ::testing::_))
+        .WillOnce(::testing::DoAll(::testing::InvokeWithoutArgs([]() {
+                                       score::os::seterrno(EINVAL);
+                                   }),
+                                   Return(-1)));
+
+    auto result = score::os::ProcMgr::instance().procmgr_value_notify_add(0xFFFFFFFF, 0, 0U, &event);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), score::os::Error::Code::kInvalidArgument);
+    EXPECT_EQ(result.error().GetOsDependentErrorCode(), EINVAL);
 }
 
 TEST_F(ProcMgrImplTest, procmgr_value_notify_add_failure_nullptr_event)
@@ -366,7 +399,7 @@ TEST_F(ProcMgrImplTest, procmgr_value_notify_add_failure_nullptr_event)
     EXPECT_FALSE(result.has_value());
 }
 
-TEST_F(ProcMgrImplTest, procmgr_value_current_success)
+TEST_F(ProcMgrRealImplDaemonTest, procmgr_value_current_success)
 {
     RecordProperty("PartiallyVerifies", "comp_req__osal__asil_b_operation_delegation");
     RecordProperty("Description",
@@ -378,14 +411,19 @@ TEST_F(ProcMgrImplTest, procmgr_value_current_success)
     sigevent event{};
     event.sigev_notify = SIGEV_PULSE;
 
-    auto add_result = procmgr.procmgr_value_notify_add(PROCMGR_VALUE_FREE_MEM, 0, 0, &event);
+    EXPECT_CALL(daemon_raw_mock_, procmgr_value_notify_add(PROCMGR_VALUE_FREE_MEM, 0, 0U, ::testing::_))
+        .WillOnce(Return(kValidHandle));
+    EXPECT_CALL(daemon_raw_mock_, procmgr_value_current(kValidHandle)).WillOnce(Return(123U));
+
+    auto add_result = score::os::ProcMgr::instance().procmgr_value_notify_add(PROCMGR_VALUE_FREE_MEM, 0, 0U, &event);
     ASSERT_TRUE(add_result.has_value());
 
-    auto current_result = procmgr.procmgr_value_current(add_result.value());
-    EXPECT_TRUE(current_result.has_value());
+    auto current_result = score::os::ProcMgr::instance().procmgr_value_current(add_result.value());
+    ASSERT_TRUE(current_result.has_value());
+    EXPECT_EQ(current_result.value(), 123U);
 }
 
-TEST_F(ProcMgrImplTest, procmgr_value_current_failure)
+TEST_F(ProcMgrRealImplDaemonTest, procmgr_value_current_failure)
 {
     RecordProperty("PartiallyVerifies", "comp_req__osal__asil_b_error_reporting");
     RecordProperty("Description",
@@ -394,9 +432,16 @@ TEST_F(ProcMgrImplTest, procmgr_value_current_failure)
     RecordProperty("TestType", "interface-test");
     RecordProperty("DerivationTechnique", "boundary-values");
 
-    // Use that invalid ID to trigger error
-    auto result = procmgr.procmgr_value_current(-999);
-    EXPECT_FALSE(result.has_value());
+    EXPECT_CALL(daemon_raw_mock_, procmgr_value_current(-999))
+        .WillOnce(::testing::DoAll(::testing::InvokeWithoutArgs([]() {
+                                       score::os::seterrno(EINVAL);
+                                   }),
+                                   Return(std::numeric_limits<std::uint64_t>::max())));
+
+    auto result = score::os::ProcMgr::instance().procmgr_value_current(-999);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), score::os::Error::Code::kInvalidArgument);
+    EXPECT_EQ(result.error().GetOsDependentErrorCode(), EINVAL);
 }
 
 }  // namespace

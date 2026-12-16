@@ -121,9 +121,9 @@ cc_library(
     ],
 )
 
-# Link-time seam that replaces ::procmgr_daemon with a gmock-controlled fake.
-# Link this into test binaries that need to exercise ProcMgrImpl::procmgr_daemon
-# while keeping the QNX syscall out of the picture.
+# Link-time seam that replaces process manager C APIs with a gmock-controlled fake.
+# Link this into test binaries that need to exercise ProcMgrImpl while keeping
+# the QNX syscalls out of the picture.
 cc_library(
     name = "procmgr_daemon_raw_mock",
     testonly = True,
@@ -134,8 +134,8 @@ cc_library(
     deps = [
         "@googletest//:gtest",
     ],
-    # alwayslink ensures the linker includes our extern "C" procmgr_daemon
-    # definition even if the only reference to it comes indirectly through
+    # alwayslink ensures the linker includes our extern "C" process manager
+    # definitions even if the only references come indirectly through
     # ProcMgrImpl (another archive member).
     alwayslink = True,
 )
